@@ -1,115 +1,114 @@
-# Import Flask modules
-from flask import Flask, render_template, request
-from flaskext.mysql import MySQL
+import os
+from flask import Flask, request, jsonify
+from flask_sqlalchemy import SQLAlchemy
 
-
-# Create an object named app
 app = Flask(__name__)
 
-# Configure mysql database
-app.config['MYSQL_DATABASE_HOST'] = 'handling.cp0umooyqml3.us-east-1.rds.amazonaws.com'
-app.config['MYSQL_DATABASE_USER'] = 'ad***'
-app.config['MYSQL_DATABASE_PASSWORD'] = '13***'
-app.config['MYSQL_DATABASE_DB'] = 'c***'
-app.config['MYSQL_DATABASE_PORT'] = ***
-mysql = MySQL()
-mysql.init_app(app)
-connection = mysql.connect()
-connection.autocommit(True)
-cursor = connection.cursor()
+# Load database credentials safely from environment variables (no hard-coded secrets)
+DB_USER = os.getenv("RDS_USER", "admin")
+DB_PASSWORD = os.getenv("RDS_PASSWORD", "")
+DB_HOST = os.getenv("RDS_HOST", "localhost")
+DB_NAME = os.getenv("RDS_DB_NAME", "flaskdb")
 
-# Create users table within MySQL db and populate with sample data
-# Execute the code below only once.
-# Write sql code for initializing users table..
-drop_table = 'DROP TABLE IF EXISTS users;'
-users_table = """
-CREATE TABLE users (
-  username varchar(50) NOT NULL,
-  email varchar(50),
-  PRIMARY KEY (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-"""
-data = """
-INSERT INTO clarusway.users 
-VALUES 
-    ("dora", "dora@amazon.com"),
-    ("cansın", "cansın@google.com"),
-    ("sencer", "sencer@bmw.com"),
-    ("uras", "uras@mercedes.com"),
-	("ares", "ares@porche.com");
-"""
-cursor.execute(drop_table)
-cursor.execute(users_table)
-cursor.execute(data)
+app.config["SQLALCHEMY_DATABASE_URI"] = (
+    f"mysql+pymysql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}/{DB_NAME}"
+)
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
-# Write a function named `find_emails` which find emails using keyword from the user table in the db,
-# and returns result as tuples `(name, email)`.
-def find_emails(keyword):
-    query = f"""
-    SELECT * FROM users WHERE username like '%{keyword}%';
-    """
-    cursor.execute(query)
-    result = cursor.fetchall()
-    user_emails = [(row[0], row[1]) for row in result]
-    # if there is no user with given name in the db, then give warning
-    if not any(user_emails):
-        user_emails = [('Not found.', 'Not Found.')]
-    return user_emails
+db = SQLAlchemy(app)
 
-# Write a function named `insert_email` which adds new email to users table the db.
-def insert_email(name, email):
-    query = f"""
-    SELECT * FROM users WHERE username like '{name}';
-    """
-    cursor.execute(query)
-    result = cursor.fetchall()
-    # default text
-    response = ''
-    # if user input are None (null) give warning
-    if len(name) == 0 or len(email) == 0:
-        response = 'Username or email can not be empty!!'
-    # if there is no same user name in the db, then insert the new one
-    elif not any(result):
-        insert = f"""
-        INSERT INTO users
-        VALUES ('{name}', '{email}');
-        """
-        cursor.execute(insert)
-        response = f'User {name} and {email} have been added successfully'
-    # if there is user with same name, then give warning
+
+# User model (uses SQLAlchemy ORM to prevent SQL injection)
+class User(db.Model):
+    __tablename__ = "users"
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(100), nullable=False, unique=True)
+    email = db.Column(db.String(150), nullable=False, unique=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "username": self.username,
+            "email": self.email,
+        }
+
+
+def init_db():
+    """Create tables once safely without wiping existing data."""
+    with app.app_context():
+        db.create_all()
+
+
+@app.route("/")
+def home():
+    return jsonify({"message": "Flask + AWS RDS MySQL CRUD App is running!"})
+
+
+# CREATE
+@app.route("/users", methods=["POST"])
+def create_user():
+    data = request.get_json() or {}
+    username = data.get("username", "").strip()
+    email = data.get("email", "").strip()
+
+    if not username or not email:
+        return jsonify({"error": "Both username and email are required"}), 400
+
+    new_user = User(username=username, email=email)
+    db.session.add(new_user)
+    db.session.commit()  # Explicit commit instead of global autocommit
+    return jsonify({
+        "message": f"User {username} added successfully",
+        "user": new_user.to_dict(),
+    }), 201
+
+
+# READ (All or Search safely with parameterized ORM query)
+@app.route("/users", methods=["GET"])
+def get_users():
+    keyword = request.args.get("search", "").strip()
+    if keyword:
+        # Safe parameterized LIKE query
+        users = User.query.filter(User.username.ilike(f"%{keyword}%")).all()
     else:
-        response = f'User {name} already exits.'
-    return response
-
-# Write a function named `emails` which finds email addresses by keyword using `GET` and `POST` methods,
-# using template files named `emails.html` given under `templates` folder
-# and assign to the static route of ('/')
-@app.route('/', methods=['GET', 'POST'])
-def emails():
-    if request.method == 'POST':
-        user_name = request.form['user_keyword']
-        user_emails = find_emails(user_name)
-        return render_template('emails.html', name_emails=user_emails, keyword=user_name, show_result=True)
-    else:
-        return render_template('emails.html', show_result=False)
-
-# Write a function named `add_email` which inserts new email to the database using `GET` and `POST` methods,
-# using template files named `add-email.html` given under `templates` folder
-# and assign to the static route of ('add')
-@app.route('/add', methods=['GET', 'POST'])
-def add_email():
-    if request.method == 'POST':
-        user_name = request.form['username']
-        user_email = request.form['useremail']
-        result = insert_email(user_name, user_email)
-        return render_template('add-email.html', result_html=result, show_result=True)
-    else:
-        return render_template('add-email.html', show_result=False)
-
-# Add a statement to run the Flask application which can be reached from any host on port 80.
-if __name__ == '__main__':
-    #app.run(debug=True)
-    app.run(host='0.0.0.0', port=8080)
+        users = User.query.all()
+    return jsonify([user.to_dict() for user in users])
 
 
+# READ (Single)
+@app.route("/users/<int:user_id>", methods=["GET"])
+def get_user(user_id):
+    user = User.query.get_or_404(user_id)
+    return jsonify(user.to_dict())
 
+
+# UPDATE
+@app.route("/users/<int:user_id>", methods=["PUT"])
+def update_user(user_id):
+    user = User.query.get_or_404(user_id)
+    data = request.get_json() or {}
+
+    if "username" in data:
+        user.username = data["username"].strip()
+    if "email" in data:
+        user.email = data["email"].strip()
+
+    db.session.commit()  # Explicit commit
+    return jsonify({
+        "message": f"User {user.id} updated successfully",
+        "user": user.to_dict(),
+    })
+
+
+# DELETE
+@app.route("/users/<int:user_id>", methods=["DELETE"])
+def delete_user(user_id):
+    user = User.query.get_or_404(user_id)
+    db.session.delete(user)
+    db.session.commit()  # Explicit commit
+    return jsonify({"message": f"User {user_id} deleted successfully"})
+
+
+if __name__ == "__main__":
+    init_db()
+    app.run(host="0.0.0.0", port=5000, debug=False)
